@@ -228,7 +228,7 @@ fn card_limits() -> (u64, u64) {
     *LIMITS.get_or_init(|| {
         let env_mb = |name: &str| std::env::var(name).ok().and_then(|v| v.trim().parse::<u64>().ok());
         let vram_budget = crate::host::host().and_then(|h| h.video_memory()).map(|[budget, ..]| budget);
-        let (mut min_bytes, mut max_bytes) = resolve_card_limits(
+        let (mut min_bytes, max_bytes) = resolve_card_limits(
             vram_budget,
             env_mb("VICTORY_CARD_BUFFERS_MIN_MB"),
             env_mb("VICTORY_CARD_BUFFERS_MB"),
@@ -245,16 +245,6 @@ fn card_limits() -> (u64, u64) {
         }
         if card_all() {
             min_bytes = 0;
-        }
-        // On small local-memory budgets, keep title-buffer copies from
-        // consuming a large share of VRAM. A writable card-side copy also
-        // needs a "before" twin, so the configured cap is roughly doubled
-        // in actual local-memory use. The 4 GiB class is especially tight
-        // once the game's render targets and streamed textures arrive.
-        if vram_budget.is_some_and(|budget| budget <= 5 * 1024 * 1024 * 1024) {
-            const MIB: u64 = 1 << 20;
-            min_bytes = min_bytes.max(16 * MIB).min(128 * MIB);
-            max_bytes = max_bytes.min(128 * MIB).max(min_bytes);
         }
         tracing::info!(
             vram_budget_mb = vram_budget.map(|b| b >> 20),
