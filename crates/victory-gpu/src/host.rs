@@ -244,7 +244,7 @@ fn wait_event(event: HANDLE) -> windows::core::Result<()> {
     if unsafe { WaitForSingleObject(event, INFINITE) } == windows::Win32::Foundation::WAIT_OBJECT_0 {
         Ok(())
     } else {
-        Err(windows::core::Error::from_win32())
+        Err(windows::core::Error::from_thread())
     }
 }
 
@@ -9429,7 +9429,7 @@ impl Host {
             #[cfg(feature = "diagnostics")]
             crate::replay::record::present(texture, state);
             let mut showing = crate::timeline::span("the host's Present");
-            if let Err(e) = p.swap_chain.Present(0, DXGI_PRESENT(0)) {
+            if let Err(e) = p.swap_chain.Present(0, DXGI_PRESENT(0)).ok() {
                 tracing::warn!(error = %e, frame, "swap-chain Present failed");
                 return None;
             }
