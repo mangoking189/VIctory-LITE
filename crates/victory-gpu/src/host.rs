@@ -238,6 +238,16 @@ struct Aside {
 // thread at a time (the lock).
 unsafe impl Send for Aside {}
 
+/// Wait for a fence event without treating WAIT_FAILED as completion.
+fn wait_event(event: HANDLE) -> windows::core::Result<()> {
+    // SAFETY: the caller owns a live event handle.
+    if unsafe { WaitForSingleObject(event, INFINITE) } == windows::Win32::Foundation::WAIT_OBJECT_0 {
+        Ok(())
+    } else {
+        Err(windows::core::Error::from_win32())
+    }
+}
+
 /// New memory of the card is mapped into its address space when this
 /// returns: a copy of a few bytes is sent to a queue of ours after the
 /// memory was made, which the system starts only when all mappings asked
@@ -300,9 +310,7 @@ pub(crate) fn mapped(device: &ID3D12Device) -> windows::core::Result<()> {
         a.queue.Signal(&a.fence, a.value)?;
         if a.fence.GetCompletedValue() < a.value {
             a.fence.SetEventOnCompletion(a.value, a.event)?;
-            if WaitForSingleObject(a.event, INFINITE) != windows::Win32::Foundation::WAIT_OBJECT_0 {
-                return Err(windows::core::Error::from_win32());
-            }
+            wait_event(a.event)?;
         }
     }
     let us = started.elapsed().as_micros() as u64;
@@ -5930,7 +5938,8 @@ impl Host {
                 let waited = self
                     .queue
                     .Signal(&self.fence, *submitted)
-                    .and_then(|()| self.fence.SetEventOnCompletion(*submitted, self.event));
+                    .and_then(|()| self.fence.SetEventOnCompletion(*submitted, self.event))
+                    .and_then(|()| wait_event(self.event));
                 #[cfg(feature = "diagnostics")]
                 crate::timeline::sent(sending, *submitted, stamp);
                 match waited {
@@ -5938,7 +5947,6 @@ impl Host {
                         working(false);
                         #[cfg(feature = "diagnostics")]
                         let _card = crate::timeline::card_wait(Some(*submitted));
-                        WaitForSingleObject(self.event, INFINITE);
                         stood(started);
                         working(true);
                     }
