@@ -45,9 +45,9 @@ fn texture_pool_max_bytes() -> Option<u64> {
     })
 }
 
-/// Bytes of a texture pool block (`VICTORY_POOL_BLOCK_MB`, 4..=64 MiB; default
-/// 64). Smaller blocks (e.g. 4–8 MiB on 4 GB cards) reclaim VRAM back to Windows
-/// at finer granularity and waste less tail/fragmented memory.
+/// Bytes of a texture pool block (`VICTORY_POOL_BLOCK_MB`, 4..=64 MiB).
+/// The default is 64 MiB on larger adapters and 16 MiB on budgets <= 6 GiB;
+/// smaller blocks let the allocator return fragmented VRAM in finer units.
 fn texture_block_for_budget(vram_budget: Option<u64>) -> u64 {
     const GIB: u64 = 1 << 30;
     if vram_budget.is_some_and(|budget| budget <= 6 * GIB) {
@@ -89,8 +89,10 @@ fn texture_block_bytes() -> u64 {
 }
 /// Blocks with nothing in them that are kept.
 const SPARE: usize = 2;
-/// The same while the card has room ([`room`]): 4 GiB of them.
+/// The same while larger cards have room ([`room`]): 64 blocks (4 GiB at 64 MiB each).
 const SPARE_KEPT: usize = 64;
+/// Empty blocks kept on 5–6 GiB adapters while there is room.
+const SPARE_LOW_VRAM: usize = 4;
 /// The same of blocks of staging buffers, which are the PC's memory: run
 /// crash-1 held 5.2 GB of them.
 const STAGING_KEPT: usize = 8;
@@ -146,7 +148,7 @@ fn spares_for(memory: Option<[u64; 4]>, keep: bool, cap: usize) -> usize {
         Some([budget, ..]) if keep && budget > 0 && budget <= 4 * GIB => SPARE,
         // A little more cache is useful on 5–6 GiB adapters, but keep it
         // bounded well below the 64-block (4 GiB) high-memory policy.
-        Some([budget, ..]) if keep && budget > 0 && budget <= 6 * GIB => 4,
+        Some([budget, ..]) if keep && budget > 0 && budget <= 6 * GIB => SPARE_LOW_VRAM,
         Some([budget, used, ..]) if keep && budget > 0 && u128::from(used) * 100 < u128::from(budget) * 85 => SPARE_KEPT,
         _ => SPARE,
     };
@@ -773,7 +775,7 @@ mod tests {
     fn low_vram_adapters_keep_only_a_small_empty_texture_cache() {
         const GIB: u64 = 1 << 30;
         assert_eq!(spares_for(Some([4 * GIB, 0, 0, 0]), true, SPARE_KEPT), 2);
-        assert_eq!(spares_for(Some([6 * GIB, 0, 0, 0]), true, SPARE_KEPT), 4);
+        assert_eq!(spares_for(Some([6 * GIB, 0, 0, 0]), true, SPARE_KEPT), SPARE_LOW_VRAM);
         assert_eq!(spares_for(Some([4 * GIB, 0, 0, 0]), false, SPARE_KEPT), SPARE);
         assert_eq!(spares_for(Some([4 * GIB, 4 * GIB, 0, 0]), true, SPARE_KEPT), 0);
     }
