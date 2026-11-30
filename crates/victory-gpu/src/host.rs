@@ -2317,8 +2317,9 @@ fn rehash_runs() -> bool {
 static CARD_PASSES: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 
 /// Whether what shaders wrote to copies in the card's memory is merged
-/// into title memory on several threads (`VICTORY_WIDE_MERGE=0` disables it). The pieces the card's compare found differing come down in
-/// one fetch and were then merged one after the other on the thread that
+/// into title memory on several threads (`VICTORY_WIDE_MERGE=0` disables it).
+/// The pieces the card's compare found differing come down in one fetch and
+/// were then merged one after the other on the thread that
 /// settles: about 630 pieces and 40 MB a frame (run 104), each compared
 /// with the copy's CPU side byte by byte and put into title memory through
 /// the kernel. A piece is its own bytes of its copy and of title memory,
