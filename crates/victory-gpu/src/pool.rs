@@ -57,6 +57,14 @@ fn texture_block_for_budget(vram_budget: Option<u64>) -> u64 {
     }
 }
 
+fn texture_block_size_for_budget(vram_budget: Option<u64>, requested_mb: Option<u64>) -> u64 {
+    let safe_max = texture_block_for_budget(vram_budget);
+    requested_mb
+        .map(|mb| mb.clamp(4, 64) << 20)
+        .unwrap_or(safe_max)
+        .min(safe_max)
+}
+
 fn texture_block_bytes() -> u64 {
     static BYTES: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *BYTES.get_or_init(|| {
@@ -67,17 +75,14 @@ fn texture_block_bytes() -> u64 {
         let budget = crate::host::host()
             .and_then(|host| host.video_memory())
             .map(|[budget, ..]| budget);
-        let safe_max = texture_block_for_budget(budget);
-        let requested = std::env::var("VICTORY_POOL_BLOCK_MB")
+        let requested_mb = std::env::var("VICTORY_POOL_BLOCK_MB")
             .ok()
-            .and_then(|v| v.trim().parse::<u64>().ok())
-            .map(|mb| mb.clamp(4, 64) << 20);
-        let size = requested.unwrap_or(safe_max).min(safe_max);
-        if let Some(requested) = requested
-            && requested != size
-        {
+            .and_then(|v| v.trim().parse::<u64>().ok());
+        let size = texture_block_size_for_budget(budget, requested_mb);
+        let requested_bytes = requested_mb.map(|mb| mb.clamp(4, 64) << 20);
+        if requested_bytes.is_some_and(|requested| requested != size) {
             tracing::warn!(
-                requested_mb = requested >> 20,
+                requested_mb = requested_bytes.unwrap_or_default() >> 20,
                 selected_mb = size >> 20,
                 "clamped texture pool block size to the low-VRAM limit"
             );
@@ -791,6 +796,9 @@ mod tests {
         assert_eq!(texture_block_for_budget(Some(6 * GIB)), 16 << 20);
         assert_eq!(texture_block_for_budget(Some(8 * GIB)), BLOCK);
         assert_eq!(texture_block_for_budget(None), BLOCK);
+        assert_eq!(texture_block_size_for_budget(Some(4 * GIB), Some(64)), 16 << 20);
+        assert_eq!(texture_block_size_for_budget(Some(4 * GIB), Some(8)), 8 << 20);
+        assert_eq!(texture_block_size_for_budget(Some(8 * GIB), Some(32)), 32 << 20);
     }
 
     #[test]
