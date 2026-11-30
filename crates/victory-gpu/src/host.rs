@@ -300,7 +300,9 @@ pub(crate) fn mapped(device: &ID3D12Device) -> windows::core::Result<()> {
         a.queue.Signal(&a.fence, a.value)?;
         if a.fence.GetCompletedValue() < a.value {
             a.fence.SetEventOnCompletion(a.value, a.event)?;
-            WaitForSingleObject(a.event, INFINITE);
+            if WaitForSingleObject(a.event, INFINITE) != windows::Win32::Foundation::WAIT_OBJECT_0 {
+                return Err(windows::core::Error::from_win32());
+            }
         }
     }
     let us = started.elapsed().as_micros() as u64;
