@@ -5940,7 +5940,9 @@ impl Host {
                         stood(started);
                         working(true);
                     }
-                    Err(e) => tracing::warn!(error = %e, "host submission not waited for"),
+                    Err(e) => fail(format_args!(
+                        "a host submission could not be signalled or waited for ({e})"
+                    )),
                 }
             }
             // With timing on each group is one of `runs` (and the compare
