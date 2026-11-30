@@ -124,7 +124,8 @@ if not defined VICTORY_POOL_IDLE_BLOCKS set "VICTORY_POOL_IDLE_BLOCKS=2"
 if not defined VICTORY_STAGING_SPARES set "VICTORY_STAGING_SPARES=2"
 if not defined VICTORY_STAGING_PACK set "VICTORY_STAGING_PACK=1"
 if not defined VICTORY_TILE_IDLE_RELEASE set "VICTORY_TILE_IDLE_RELEASE=1"
-if not defined VICTORY_KEEP_FREED set "VICTORY_KEEP_FREED=0"
+rem Keep released GPU allocations alive: freeing them early can cause stale GPU reads and device removal during scene streaming.
+if not defined VICTORY_KEEP_FREED set "VICTORY_KEEP_FREED=1"
 if not defined VICTORY_BURY_LAG set "VICTORY_BURY_LAG=8"
 if not defined VICTORY_RIPE_BLOCKS set "VICTORY_RIPE_BLOCKS=0"
 
