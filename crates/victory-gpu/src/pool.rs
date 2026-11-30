@@ -60,15 +60,6 @@ fn texture_block_for_budget(vram_budget: Option<u64>) -> u64 {
 fn texture_block_bytes() -> u64 {
     static BYTES: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *BYTES.get_or_init(|| {
-        let mb = std::env::var("VICTORY_POOL_BLOCK_MB")
-            .ok()
-            .and_then(|v| v.trim().parse::<u64>().ok())
-            .map(|mb| mb.clamp(4, 64));
-        if let Some(mb) = mb {
-            tracing::warn!(mb, "texture pool block size override (VICTORY_POOL_BLOCK_MB)");
-            return mb << 20;
-        }
-
         // Smaller blocks reduce unusable tail space when only one texture in
         // a block is still alive. Keep the 64 MiB default on larger adapters,
         // but use 16 MiB blocks on low-budget GPUs so idle/fragmented pool
@@ -76,8 +67,21 @@ fn texture_block_bytes() -> u64 {
         let budget = crate::host::host()
             .and_then(|host| host.video_memory())
             .map(|[budget, ..]| budget);
-        let size = texture_block_for_budget(budget);
-        if size != BLOCK {
+        let safe_max = texture_block_for_budget(budget);
+        let requested = std::env::var("VICTORY_POOL_BLOCK_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map(|mb| mb.clamp(4, 64) << 20);
+        let size = requested.unwrap_or(safe_max).min(safe_max);
+        if let Some(requested) = requested
+            && requested != size
+        {
+            tracing::warn!(
+                requested_mb = requested >> 20,
+                selected_mb = size >> 20,
+                "clamped texture pool block size to the low-VRAM limit"
+            );
+        } else if size != BLOCK {
             tracing::info!(
                 vram_budget_mb = budget.map(|budget| budget >> 20),
                 block_mb = size >> 20,
