@@ -121,8 +121,8 @@ fn staging_spares() -> usize {
 static SPARES: AtomicUsize = AtomicUsize::new(SPARE);
 
 /// Sets how many empty blocks stay, by the card's memory (budget and use):
-/// [`SPARE_KEPT`] below 85 % ([`crate::host::keep_freed`]), else [`SPARE`].
-/// Asked once a second.
+/// 2 on <= 4 GiB adapters, 4 on 5–6 GiB adapters, and up to [`SPARE_KEPT`]
+/// on larger adapters below 85 % use; none at 92 % or more. Asked once a second.
 pub(crate) fn room(memory: Option<[u64; 4]>) {
     let pressure = crate::residency::pressured();
     let limit = spares(memory, crate::host::keep_freed() && !pressure);
