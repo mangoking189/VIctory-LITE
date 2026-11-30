@@ -589,7 +589,17 @@ fn twin_texture(
         TWINS[1].fetch_add(1, Relaxed);
         return None;
     };
-    let _ = crate::host::resident(&host.device, &texture);
+    // Match host_texture_as: a resource created with CREATE_NOT_RESIDENT
+    // must not be exposed to command lists unless residency and the WDDM
+    // mapping wait both succeeded. Ignoring either error leaves a valid COM
+    // object that can still fault when the GPU first touches its allocation.
+    if let Err(e) = crate::host::resident(&host.device, &texture)
+        .and_then(|()| crate::host::mapped(&host.device))
+    {
+        tracing::warn!(error = %e, desc = ?d, "no resident colour twin for a depth texture");
+        TWINS[1].fetch_add(1, Relaxed);
+        return None;
+    }
     crate::host::name(&texture, || {
         format!("depth twin {}x{} f{}", d.width, d.height, d.format)
     });
@@ -649,12 +659,17 @@ fn twin_texture(
         if let Err(e) = made {
             tracing::warn!(error = %e, desc = ?d, "no twin for a depth plane");
         }
-        texture.map(|texture| {
-            let _ = crate::host::resident(&host.device, &texture);
+        texture.and_then(|texture| {
+            if let Err(e) = crate::host::resident(&host.device, &texture)
+                .and_then(|()| crate::host::mapped(&host.device))
+            {
+                tracing::warn!(error = %e, desc = ?d, "no resident depth plane twin");
+                return None;
+            }
             crate::host::name(&texture, || {
                 format!("depth plane twin {}x{} f{}", d.width, d.height, d.format)
             });
-            std::sync::Arc::new(HostTexture::new(texture, UNORDERED_ACCESS))
+            Some(std::sync::Arc::new(HostTexture::new(texture, UNORDERED_ACCESS)))
         })
     } else {
         None
