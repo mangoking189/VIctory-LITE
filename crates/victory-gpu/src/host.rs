@@ -762,14 +762,16 @@ pub(crate) fn removal_context() -> String {
 /// host device removed.
 pub(crate) fn log_removal_context() {
     static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if !(trail_on() || dred_any()) || SAID.swap(true, Ordering::Relaxed) {
+    if SAID.swap(true, Ordering::Relaxed) {
         return;
     }
-    tracing::error!("when the host device went: {}", removal_context());
-    if dred_any() {
-        let data = host().map(|h| h.removal_data(&[])).unwrap_or_default();
-        tracing::error!("device-removed data{}", if data.is_empty() { "; none" } else { &data });
+    if trail_on() {
+        tracing::error!("when the host device went: {}", removal_context());
     }
+    // Read DRED in every build. The settings are enabled before device
+    // creation above, and this is the only point where the report is needed.
+    let data = host().map(|h| h.removal_data(&[])).unwrap_or_default();
+    tracing::error!("device-removed data{}", if data.is_empty() { "; none" } else { &data });
 }
 
 /// Time spent in submissions since the last frame-rate line, in
@@ -1022,25 +1024,19 @@ fn create() -> windows::core::Result<Host> {
                 tracing::info!("GPU-based validation on");
             }
         }
-        // Diagnostics: device-removed data (the command that faulted, the
-        // faulting address), read when the device is removed.
-        if dred_any() {
-            let mut dred: Option<ID3D12DeviceRemovedExtendedDataSettings> = None;
-            if D3D12GetDebugInterface(&mut dred).is_ok()
-                && let Some(dred) = dred
-            {
-                if dred_on() || dred_light() {
-                    dred.SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
-                }
-                dred.SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
-                tracing::info!(
-                    breadcrumbs = dred_on() || dred_light(),
-                    markers = dred_on(),
-                    "crash tracing on (device-removed data)"
-                );
-            } else {
-                tracing::warn!("crash tracing asked for and not there: no device-removed data settings");
-            }
+        // DRED must be enabled before D3D12CreateDevice. Enable it in
+        // ordinary builds too: otherwise a release build can report only
+        // DEVICE_RESET and leave us with no command breadcrumb showing which
+        // GPU operation was executing when the reset occurred.
+        let mut dred: Option<ID3D12DeviceRemovedExtendedDataSettings> = None;
+        if D3D12GetDebugInterface(&mut dred).is_ok()
+            && let Some(dred) = dred
+        {
+            dred.SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+            dred.SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+            tracing::info!("D3D12 device-removal breadcrumbs and page-fault tracking enabled");
+        } else {
+            tracing::warn!("D3D12 device-removal settings are unavailable; GPU reset reports may lack breadcrumbs");
         }
         let mut device: Option<ID3D12Device> = None;
         // Diagnostics: the software adapter, on which a shader's wild access
