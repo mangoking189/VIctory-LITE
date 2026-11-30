@@ -9428,7 +9428,10 @@ impl Host {
             #[cfg(feature = "diagnostics")]
             crate::replay::record::present(texture, state);
             let mut showing = crate::timeline::span("the host's Present");
-            let _ = p.swap_chain.Present(0, DXGI_PRESENT(0));
+            if let Err(e) = p.swap_chain.Present(0, DXGI_PRESENT(0)) {
+                tracing::warn!(error = %e, frame, "swap-chain Present failed");
+                return None;
+            }
             showing.next("the frame meter");
             p.panel.frame(p.meter.line_due());
             p.meter.frame(p.hwnd);
