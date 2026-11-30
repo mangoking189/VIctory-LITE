@@ -48,6 +48,15 @@ fn texture_pool_max_bytes() -> Option<u64> {
 /// Bytes of a texture pool block (`VICTORY_POOL_BLOCK_MB`, 4..=64 MiB; default
 /// 64). Smaller blocks (e.g. 4–8 MiB on 4 GB cards) reclaim VRAM back to Windows
 /// at finer granularity and waste less tail/fragmented memory.
+fn texture_block_for_budget(vram_budget: Option<u64>) -> u64 {
+    const GIB: u64 = 1 << 30;
+    if vram_budget.is_some_and(|budget| budget <= 6 * GIB) {
+        16 << 20
+    } else {
+        BLOCK
+    }
+}
+
 fn texture_block_bytes() -> u64 {
     static BYTES: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *BYTES.get_or_init(|| {
@@ -57,10 +66,25 @@ fn texture_block_bytes() -> u64 {
             .map(|mb| mb.clamp(4, 64));
         if let Some(mb) = mb {
             tracing::warn!(mb, "texture pool block size override (VICTORY_POOL_BLOCK_MB)");
-            mb << 20
-        } else {
-            BLOCK
+            return mb << 20;
         }
+
+        // Smaller blocks reduce unusable tail space when only one texture in
+        // a block is still alive. Keep the 64 MiB default on larger adapters,
+        // but use 16 MiB blocks on low-budget GPUs so idle/fragmented pool
+        // memory can be returned in smaller units.
+        let budget = crate::host::host()
+            .and_then(|host| host.video_memory())
+            .map(|[budget, ..]| budget);
+        let size = texture_block_for_budget(budget);
+        if size != BLOCK {
+            tracing::info!(
+                vram_budget_mb = budget.map(|budget| budget >> 20),
+                block_mb = size >> 20,
+                "using smaller texture pool blocks for a low-VRAM adapter"
+            );
+        }
+        size
     })
 }
 /// Blocks with nothing in them that are kept.
@@ -113,6 +137,22 @@ pub(crate) fn room(memory: Option<[u64; 4]>) {
     }
 }
 
+fn spares_for(memory: Option<[u64; 4]>, keep: bool, cap: usize) -> usize {
+    const GIB: u64 = 1 << 30;
+    let normal = match memory {
+        Some([budget, used, ..]) if budget > 0 && u128::from(used) * 100 >= u128::from(budget) * 92 => 0,
+        // A 4 GiB-class adapter must not retain gigabytes of completely empty
+        // 64 MiB pool blocks. Keep only two small blocks warm on these GPUs.
+        Some([budget, ..]) if keep && budget > 0 && budget <= 4 * GIB => SPARE,
+        // A little more cache is useful on 5–6 GiB adapters, but keep it
+        // bounded well below the 64-block (4 GiB) high-memory policy.
+        Some([budget, ..]) if keep && budget > 0 && budget <= 6 * GIB => 4,
+        Some([budget, used, ..]) if keep && budget > 0 && u128::from(used) * 100 < u128::from(budget) * 85 => SPARE_KEPT,
+        _ => SPARE,
+    };
+    normal.min(cap)
+}
+
 fn spares(memory: Option<[u64; 4]>, keep: bool) -> usize {
     static CAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     let cap = *CAP.get_or_init(|| {
@@ -122,12 +162,7 @@ fn spares(memory: Option<[u64; 4]>, keep: bool) -> usize {
             .unwrap_or(SPARE_KEPT)
             .clamp(SPARE, SPARE_KEPT)
     });
-    let normal = match memory {
-        Some([budget, used, ..]) if budget > 0 && u128::from(used) * 100 >= u128::from(budget) * 92 => 0,
-        Some([budget, used, ..]) if keep && u128::from(used) * 100 < u128::from(budget) * 85 => SPARE_KEPT,
-        _ => SPARE,
-    };
-    normal.min(cap)
+    spares_for(memory, keep, cap)
 }
 
 /// Milliseconds until a piece given back is used again. (It was three
@@ -725,11 +760,31 @@ mod tests {
 
     #[test]
     fn empty_blocks_stay_while_the_card_has_room() {
-        assert_eq!(spares(Some([100, 84, 0, 0]), true), SPARE_KEPT);
-        assert_eq!(spares(Some([100, 85, 0, 0]), true), SPARE);
-        assert_eq!(spares(Some([100, 92, 0, 0]), true), 0);
-        assert_eq!(spares(Some([100, 10, 0, 0]), false), SPARE);
-        assert_eq!(spares(None, true), SPARE);
+        const GIB: u64 = 1 << 30;
+        let eight_gib = 8 * GIB;
+        assert_eq!(spares_for(Some([eight_gib, eight_gib * 84 / 100, 0, 0]), true, SPARE_KEPT), SPARE_KEPT);
+        assert_eq!(spares_for(Some([eight_gib, eight_gib * 85 / 100, 0, 0]), true, SPARE_KEPT), SPARE);
+        assert_eq!(spares_for(Some([eight_gib, eight_gib * 92 / 100, 0, 0]), true, SPARE_KEPT), 0);
+        assert_eq!(spares_for(Some([eight_gib, eight_gib / 10, 0, 0]), false, SPARE_KEPT), SPARE);
+        assert_eq!(spares_for(None, true, SPARE_KEPT), SPARE);
+    }
+
+    #[test]
+    fn low_vram_adapters_keep_only_a_small_empty_texture_cache() {
+        const GIB: u64 = 1 << 30;
+        assert_eq!(spares_for(Some([4 * GIB, 0, 0, 0]), true, SPARE_KEPT), 2);
+        assert_eq!(spares_for(Some([6 * GIB, 0, 0, 0]), true, SPARE_KEPT), 4);
+        assert_eq!(spares_for(Some([4 * GIB, 0, 0, 0]), false, SPARE_KEPT), SPARE);
+        assert_eq!(spares_for(Some([4 * GIB, 4 * GIB, 0, 0]), true, SPARE_KEPT), 0);
+    }
+
+    #[test]
+    fn texture_pool_blocks_scale_down_on_small_vram() {
+        const GIB: u64 = 1 << 30;
+        assert_eq!(texture_block_for_budget(Some(4 * GIB)), 16 << 20);
+        assert_eq!(texture_block_for_budget(Some(6 * GIB)), 16 << 20);
+        assert_eq!(texture_block_for_budget(Some(8 * GIB)), BLOCK);
+        assert_eq!(texture_block_for_budget(None), BLOCK);
     }
 
     #[test]
